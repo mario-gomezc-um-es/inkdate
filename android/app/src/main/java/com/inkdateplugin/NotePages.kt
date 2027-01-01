@@ -38,6 +38,29 @@ object NotePages {
     }
   }
 
+  private val FILE_ID = Regex("<FILE_ID:([^<>]{1,80})>")
+
+  /**
+   * The note's FILE_ID from its header, the first block of the file (a few hundred bytes). It is
+   * written when the note is made and kept when the note is renamed or moved. Null if none.
+   */
+  fun fileId(path: String): String? {
+    val f = File(path)
+    if (!f.isFile || f.length() < 32) return null
+    RandomAccessFile(f, "r").use { raf ->
+      val head = ByteArray(24)
+      raf.readFully(head)
+      val h = String(head, Charsets.ISO_8859_1)
+      if (h.substring(4, 16) != "SN_FILE_VER_") return null
+      raf.seek(24)
+      val n = readInt(raf)
+      if (n <= 0 || n > 16384 || 28 + n > f.length()) return null
+      val buf = ByteArray(n.toInt())
+      raf.readFully(buf)
+      return FILE_ID.find(String(buf, Charsets.ISO_8859_1))?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() && it != "none" }
+    }
+  }
+
   /** The date in a page block's PAGEID, as yyyymmdd, if it is a real day. */
   fun dayOf(meta: String): String {
     val id = Regex("<PAGEID:P(\\d{8})").find(meta)?.groupValues?.get(1) ?: return ""

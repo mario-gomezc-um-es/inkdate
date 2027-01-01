@@ -91,6 +91,8 @@ NativeModules.InkDate = {
   clearFiles: jest.fn(async () => true),
   // the day each page was created on; none unless a test sets them
   pageDays: jest.fn(async () => (globalThis as any).mockPageDays ?? null),
+  // each note's FILE_ID (from its header)
+  fileId: jest.fn(async (p: string) => ({ '/storage/emulated/0/Note/Diary.note': 'F2026A', '/storage/emulated/0/Note/Lab.note': 'F2026B' } as any)[p] ?? null),
 };
 
 const { insertDate } = require('../src/insert');
@@ -281,8 +283,8 @@ test('settings: opening asks for access; choosing a style and numeric months sav
   await act(async () => { tree.root.findByProps({ testID: 'month-number' }).props.onPress(); });
   await settle();
   const saved = JSON.parse(files['/data/plugin/inkdate-settings.json']);
-  expect(saved.style).toBe('journal');
-  expect(saved.monthNumber).toBe(true);
+  expect(saved.presets[0].style).toBe('journal'); // the note uses style 1
+  expect(saved.presets[0].monthNumber).toBe(true);
 
   // «Choose on the page»: the panel gives way to a dashed box the size of the date; it is moved
   // natively and «Done» keeps the spot as shares of the page.
@@ -294,7 +296,7 @@ test('settings: opening asks for access; choosing a style and numeric months sav
   await act(async () => { tree.root.findByProps({ testID: 'placer-done' }).props.onPress(); });
   await settle();
   const after = JSON.parse(files['/data/plugin/inkdate-settings.json']);
-  expect(after.spot).toEqual({ x: 0.5, y: 0.5 });
+  expect(after.presets[0].spot).toEqual({ x: 0.5, y: 0.5 });
   expect(tree.root.findAllByProps({ testID: 'place-pick' }).length).toBeGreaterThan(0); // back in Settings
 });
 
@@ -349,4 +351,80 @@ test('calendar: pages count on the day they were created and open the first page
   await settle();
   expect(mockLog.jump).toEqual([3]); // the first page created that day
   (globalThis as any).mockPageDays = undefined;
+});
+
+test('styles: four shared styles, one of its own per note, and copying between them', async () => {
+  const PC = require('sn-plugin-lib').PluginCommAPI;
+  const S = require('../src/settings');
+  const F = '/data/plugin/inkdate-settings.json';
+  // an earlier version's single set of settings becomes style 1
+  files[F] = JSON.stringify({ style: 'roman', size: 'L', ask: false, select: true });
+  const open = (path: string) => PC.getCurrentFilePath.mockImplementation(async () => ({ success: true, result: path }));
+  open('/storage/emulated/0/Note/Diary.note');
+  let st = await S.loadState();
+  expect(st.slot).toBe(1);
+  expect(st.settings.style).toBe('roman');
+  expect(st.inNote).toBe(true);
+
+  // the diary gets a style of its own: it starts as a copy of what it used, then changes
+  st = await S.chooseSlot(0);
+  expect(st.slot).toBe(0);
+  expect(st.settings.style).toBe('roman');
+  await S.saveSettings({ ...st.settings, style: 'journal', spot: { x: 0.1, y: 0.9 } });
+  expect((await S.loadSettings()).style).toBe('journal');
+
+  // another note: style 1, untouched
+  open('/storage/emulated/0/Note/Lab.note');
+  st = await S.loadState();
+  expect(st.slot).toBe(1);
+  expect(st.settings.style).toBe('roman');
+  // it picks style 3, and keeps it
+  st = await S.chooseSlot(3);
+  expect(st.settings.style).toBe('margin');
+  await S.saveSettings({ ...st.settings, size: 'XS' });
+  expect((await S.loadState()).slot).toBe(3);
+
+  // back to the diary: its own style is still there
+  open('/storage/emulated/0/Note/Diary.note');
+  st = await S.loadState();
+  expect(st.slot).toBe(0);
+  expect(st.settings).toMatchObject({ style: 'journal', spot: { x: 0.1, y: 0.9 } });
+
+  // copy the diary's style to style 4, for every note
+  await S.copySlot(0, 4);
+  open('/storage/emulated/0/Note/Lab.note');
+  st = await S.chooseSlot(4);
+  expect(st.settings).toMatchObject({ style: 'journal', spot: { x: 0.1, y: 0.9 } });
+  // paste style 3 into this note: the note now uses it as its own
+  await S.copySlot(3, 0);
+  st = await S.loadState();
+  expect(st.slot).toBe(0);
+  expect(st.settings).toMatchObject({ style: 'margin', size: 'XS' });
+
+  // "ask" and "select" are for every style
+  await S.saveSettings({ ...st.settings, select: false });
+  open('/storage/emulated/0/Note/Diary.note');
+  expect((await S.loadSettings()).select).toBe(false);
+
+  // only the two notes and the styles are stored: no pages, no paths for notes with an ID
+  const saved = JSON.parse(files[F]);
+  expect(Object.keys(saved.notes).sort()).toEqual(['id:F2026A', 'id:F2026B']);
+  expect(saved.presets.length).toBe(4);
+
+  // in the panel: the row shows 1–4 and This note, and copying asks where to
+  act(() => { router.open({ name: 'settings' }); });
+  let tree: any;
+  await act(async () => { tree = ReactTestRenderer.create(<App />); trees.push(tree); });
+  await settle();
+  expect(tree.root.findByProps({ testID: 'slot-0' })).toBeTruthy();
+  await act(async () => { tree.root.findByProps({ testID: 'slot-2' }).props.onPress(); });
+  await settle();
+  expect((await S.loadState()).slot).toBe(2);
+  await act(async () => { tree.root.findByProps({ testID: 'copy-start' }).props.onPress(); });
+  await act(async () => { tree.root.findByProps({ testID: 'copy-1' }).props.onPress(); });
+  await settle();
+  expect(tree.root.findByProps({ testID: 'copy-done' }).props.children).toBe('Copied to 1');
+  const after = JSON.parse(files[F]);
+  expect(after.presets[0].style).toBe(after.presets[1].style);
+  PC.getCurrentFilePath.mockImplementation(async () => ({ success: true, result: '/storage/emulated/0/Note/Diary.note' }));
 });

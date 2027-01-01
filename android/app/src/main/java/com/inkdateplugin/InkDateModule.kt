@@ -173,6 +173,18 @@ class InkDateModule(ctx: ReactApplicationContext) : ReactContextBaseJavaModule(c
     }
   }
 
+  /** The note's FILE_ID (from the first few hundred bytes of the file), or null. */
+  @ReactMethod
+  fun fileId(path: String, promise: Promise) {
+    worker.execute {
+      try {
+        promise.resolve(NotePages.fileId(path))
+      } catch (e: Throwable) {
+        promise.resolve(null)
+      }
+    }
+  }
+
   /** Width and height from a complete PNG's header, or null if the file is missing or not one. */
   private fun pngSize(f: File): Pair<Int, Int>? {
     if (!f.isFile || f.length() < 57) return null // signature + IHDR + IEND at the least

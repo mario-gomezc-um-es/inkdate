@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { Dimensions, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { t } from '../i18n';
-import { DESIGNS, loadSettings, saveSettings, SIZES, type Design, type Settings as S } from '../settings';
+import { copySlot, DESIGNS, loadState, saveSettings, SHARED, SIZES, chooseSlot, type Design, type Settings as S, type Slot } from '../settings';
 import { Button, GRAY, INK, PAPER, PngView, RULE, Row, Seg, TRACK } from './common';
 import { usePreviews } from './previews';
 import { Native } from '../native';
@@ -25,7 +25,7 @@ export function fitLayout(W: number, H: number, banner: boolean) {
   const pad = W < 900 ? 18 : 28;
   const label = W < 900 ? 150 : 190;
   const tileW = Math.floor((W - 2 * pad - 30) / 3);
-  const fixed = 60 + 38 + 8 * 46 + 68 + 16 + (banner ? 56 : 0);
+  const fixed = 60 + 38 + 9 * 46 + 68 + 16 + (banner ? 56 : 0);
   const tileH = Math.max(58, Math.min(112, Math.floor((H - fixed) / 5) - 10));
   return { pad, label, tileW, tileH, imgW: tileW - 18, imgH: tileH - 34 };
 }
@@ -34,8 +34,13 @@ export default function Settings({ message, onClose, onInsert, onPickPlace }: Pr
   const { width: W, height: H } = Dimensions.get('window');
   const L = fitLayout(W, H, !!message);
   const [s, setS] = useState<S | null>(null);
+  const [slot, setSlot] = useState<Slot>(1);
+  const [inNote, setInNote] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [note, setNote] = useState('');
+  const show = (st: { slot: Slot; settings: S; inNote: boolean }) => { setSlot(st.slot); setS(st.settings); setInNote(st.inNote); };
   useEffect(() => {
-    loadSettings().then(setS);
+    loadState().then(show);
     // Handwriting was removed in 1.3: drop what version 1.1–1.2 kept in the plugin folder.
     pluginDir().then((d) => Native.clearFiles(d, 'inkdate-handwriting')).catch(() => {});
   }, []);
@@ -46,7 +51,15 @@ export default function Settings({ message, onClose, onInsert, onPickPlace }: Pr
   const set = (patch: Partial<S>) => {
     const next = { ...s, ...patch };
     setS(next);
+    setNote('');
     saveSettings(next);
+  };
+  const slotName = (n: Slot) => (n === 0 ? t.thisNote : String(n));
+  const slots: Slot[] = inNote ? [...SHARED, 0] : SHARED;
+  const pick = (n: Slot) => { setNote(''); chooseSlot(n).then(show); };
+  const copyTo = (n: Slot) => {
+    setCopying(false);
+    copySlot(slot, n).then(() => loadState()).then((st) => { show(st); setNote(t.copied(slotName(n))); });
   };
 
   return (
@@ -58,7 +71,27 @@ export default function Settings({ message, onClose, onInsert, onPickPlace }: Pr
       <ScrollView contentContainerStyle={[k.body, { paddingHorizontal: L.pad }]}>
         {message ? <Text style={k.banner} testID="settings-message">{message}</Text> : null}
 
-        <Text style={k.h2}>{t.style}</Text>
+        <Row label={t.style}>
+          {copying ? (
+            <>
+              <Text style={k.copyLabel}>{t.copyFrom(slotName(slot))}</Text>
+              <Seg testID="copy" value={'' as string} onChange={(v) => copyTo(Number(v) as Slot)}
+                options={slots.filter((n) => n !== slot).map((n) => ({ key: String(n), label: slotName(n) }))} />
+              <View style={k.gap} />
+              <Button small label={t.cancel} onPress={() => setCopying(false)} testID="copy-cancel" />
+            </>
+          ) : (
+            <>
+              <Seg testID="slot" value={String(slot)} onChange={(v) => pick(Number(v) as Slot)}
+                options={slots.map((n) => ({ key: String(n), label: slotName(n) }))} />
+              <View style={k.gap} />
+              <Button small label={t.copy} onPress={() => { setNote(''); setCopying(true); }} testID="copy-start" />
+              {note ? <Text style={k.placeNote} testID="copy-done">{note}</Text> : null}
+            </>
+          )}
+        </Row>
+
+        <Text style={k.h2}>{t.design}</Text>
         <View style={k.tiles}>
           {DESIGNS.map((st) => (
             <Pressable key={st} testID={`style-${st}`} onPress={() => set({ style: st })} style={[k.tile, { width: L.tileW, height: L.tileH }, s.style === st && k.tileOn]}>
@@ -135,6 +168,7 @@ const k = StyleSheet.create({
   tileNameOn: { color: INK, fontWeight: '600' },
   gap: { width: 10 },
   placeNote: { fontSize: 15, color: GRAY, marginLeft: 12 },
+  copyLabel: { fontSize: 15, color: INK, marginRight: 10 },
   help: { fontSize: 14, color: INK, lineHeight: 20, marginBottom: 8 },
   bottom: { height: 68, borderTopWidth: 1, borderTopColor: RULE, flexDirection: 'row', alignItems: 'center' },
   grow: { flex: 1 },

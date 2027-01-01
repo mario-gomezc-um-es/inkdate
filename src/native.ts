@@ -12,6 +12,7 @@ interface InkDateNative {
   fileStamp(path: string): Promise<string>;
   clearFiles(dir: string, prefix: string): Promise<boolean>;
   pageDays(path: string): Promise<string | null>;
+  fileId(path: string): Promise<string | null>;
 }
 
 const mod: InkDateNative | undefined = NativeModules.InkDate;
@@ -28,4 +29,5 @@ export const Native: InkDateNative = mod ?? {
   fileStamp: () => Promise.resolve(''),
   clearFiles: () => Promise.resolve(false),
   pageDays: () => Promise.resolve(null),
+  fileId: () => Promise.resolve(null),
 };

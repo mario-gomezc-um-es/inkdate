@@ -1,6 +1,6 @@
 /** Ink Date settings: chosen once, kept in the plugin's own folder. */
 import { Native } from './native';
-import { pluginDir } from './sdk';
+import { currentNote, pluginDir } from './sdk';
 
 export const DESIGNS = ['classic', 'theorem', 'smallcaps', 'framed', 'margin', 'title', 'section', 'roman', 'minimal', 'journal', 'block', 'leaf', 'stamp', 'mono', 'heading'] as const;
 export type Design = (typeof DESIGNS)[number];
@@ -82,15 +82,154 @@ export function sanitize(raw: unknown): Settings {
 
 const FILE = '/inkdate-settings.json';
 
-export async function loadSettings(): Promise<Settings> {
+/*
+ * Styles. Four styles shared by every note (1–4) and, for any note that wants one, a style of
+ * its own ("This note", slot 0). A note you never set up uses style 1. Each note remembers which
+ * one it uses. Only two choices are global, not part of a style: "Ask each time" and
+ * "Select after inserting".
+ *
+ * Everything lives in one small file in the plugin's own folder. A note is known by the FILE_ID
+ * the Supernote writes in the first bytes of every .note (kept when it is renamed or moved); only
+ * that header is read, never a page. Nothing is written into the notes.
+ */
+export type Look = Omit<Settings, 'ask' | 'select'>;
+export type Slot = 0 | 1 | 2 | 3 | 4;
+export const SHARED: Slot[] = [1, 2, 3, 4];
+type NoteEntry = { use: Slot; own?: Look; t: number };
+type Store = { v: 2; ask: boolean; select: boolean; presets: Look[]; notes: Record<string, NoteEntry> };
+/** Notes remembered at most; the ones not touched for longest are forgotten first. */
+const MAX_NOTES = 400;
+
+const lookOf = (s: Settings): Look => {
+  const look: Partial<Settings> = { ...s };
+  delete look.ask;
+  delete look.select;
+  return look as Look;
+};
+const FRESH: Design[] = ['classic', 'journal', 'margin', 'mono'];
+const freshPresets = (): Look[] => FRESH.map((style) => lookOf({ ...DEFAULTS, style }));
+
+function readStore(raw: unknown): Store {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  if (r.v !== 2) {
+    // Version 1.9 and earlier kept one set of settings: it becomes style 1.
+    const old = sanitize(raw);
+    const presets = freshPresets();
+    if (raw) {presets[0] = lookOf(old);}
+    return { v: 2, ask: old.ask, select: old.select, presets, notes: {} };
+  }
+  const g = sanitize({ ask: r.ask, select: r.select });
+  const fresh = freshPresets();
+  const presets = [0, 1, 2, 3].map((i) => (r.presets?.[i] ? lookOf(sanitize(r.presets[i])) : fresh[i]));
+  const notes: Record<string, NoteEntry> = {};
+  for (const [k, e] of Object.entries((r.notes ?? {}) as Record<string, any>)) {
+    if (!e || typeof e !== 'object' || ![0, 1, 2, 3, 4].includes(e.use)) {continue;}
+    notes[k] = { use: e.use, t: Number(e.t) || 0, ...(e.own ? { own: lookOf(sanitize(e.own)) } : {}) };
+  }
+  return { v: 2, ask: g.ask, select: g.select, presets, notes };
+}
+
+async function load(): Promise<Store> {
   try {
     const text = await Native.readText((await pluginDir()) + FILE);
-    return sanitize(text ? JSON.parse(text) : null);
+    return readStore(text ? JSON.parse(text) : null);
   } catch {
-    return { ...DEFAULTS };
+    return readStore(null);
   }
 }
 
+async function store(st: Store): Promise<void> {
+  const keys = Object.keys(st.notes);
+  if (keys.length > MAX_NOTES) {
+    keys.sort((a, b) => st.notes[a].t - st.notes[b].t).slice(0, keys.length - MAX_NOTES).forEach((k) => delete st.notes[k]);
+  }
+  await Native.writeText((await pluginDir()) + FILE, JSON.stringify(st));
+}
+
+const ids = new Map<string, string>();
+/**
+ * The open note's key: its FILE_ID, read once per note while the plugin runs (a few hundred
+ * bytes at the start of the file). Without one, its path. Null when no note is open.
+ */
+export async function noteKey(): Promise<string | null> {
+  const note = await currentNote().catch(() => null);
+  if (!note) {return null;}
+  let id = ids.get(note.path);
+  if (!id) {
+    const fid = await Native.fileId(note.path).catch(() => null);
+    id = fid ? `id:${fid}` : `path:${note.path}`;
+    ids.set(note.path, id);
+  }
+  return id;
+}
+
+function slotOf(st: Store, key: string | null): Slot {
+  const e = key ? st.notes[key] : undefined;
+  if (!e) {return 1;}
+  return e.use === 0 && !e.own ? 1 : e.use;
+}
+
+function lookIn(st: Store, key: string | null, slot: Slot): Look {
+  if (slot === 0) {return (key && st.notes[key]?.own) || st.presets[0];}
+  return st.presets[slot - 1];
+}
+
+export type StyleState = { slot: Slot; settings: Settings; inNote: boolean };
+
+/** What the open note uses: which style, and the settings it gives. */
+export async function loadState(): Promise<StyleState> {
+  const [st, key] = await Promise.all([load(), noteKey()]);
+  const slot = slotOf(st, key);
+  return { slot, settings: { ...lookIn(st, key, slot), ask: st.ask, select: st.select }, inNote: !!key };
+}
+
+/** The settings for the open note (its own style, or the shared style it uses). */
+export async function loadSettings(): Promise<Settings> {
+  return (await loadState()).settings;
+}
+
+/** Saves a change: to the style the open note uses; "ask" and "select" for every style. */
 export async function saveSettings(s: Settings): Promise<void> {
-  await Native.writeText((await pluginDir()) + FILE, JSON.stringify(s));
+  const [st, key] = await Promise.all([load(), noteKey()]);
+  const slot = slotOf(st, key);
+  const look = lookOf(sanitize(s));
+  st.ask = s.ask;
+  st.select = s.select;
+  if (slot === 0 && key) {st.notes[key] = { ...st.notes[key], use: 0, own: look, t: Date.now() };}
+  else {st.presets[Math.max(1, slot) - 1] = look;}
+  await store(st);
+}
+
+/**
+ * The open note switches to another style. Its own style starts as a copy of what it used
+ * until now, and is kept if the note goes back to a shared one later.
+ */
+export async function chooseSlot(slot: Slot): Promise<StyleState> {
+  const [st, key] = await Promise.all([load(), noteKey()]);
+  if (!key) {return loadState();}
+  const e = st.notes[key];
+  if (slot === 0) {
+    const own = e?.own ?? lookIn(st, key, slotOf(st, key));
+    st.notes[key] = { use: 0, own, t: Date.now() };
+  } else if (slot === 1 && !e?.own) {
+    delete st.notes[key]; // the default: nothing to remember
+  } else {
+    st.notes[key] = { ...e, use: slot, t: Date.now() };
+  }
+  await store(st);
+  return loadState();
+}
+
+/** Copies one style over another ("This note" is the open note's own style). */
+export async function copySlot(from: Slot, to: Slot): Promise<void> {
+  if (from === to) {return;}
+  const [st, key] = await Promise.all([load(), noteKey()]);
+  const look = { ...lookIn(st, key, from) };
+  if (to === 0) {
+    if (!key) {return;}
+    st.notes[key] = { use: 0, own: look, t: Date.now() }; // pasted into this note: it now uses it
+  } else {
+    st.presets[to - 1] = look;
+  }
+  await store(st);
 }

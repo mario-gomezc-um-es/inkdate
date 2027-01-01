@@ -62,6 +62,17 @@ a date, Ink Date notices the next time the calendar opens and removes that date'
 calendar never offers a day that is gone. Keywords belong to their page, so they move with it
 when pages are inserted or moved.
 
+
+You can keep four styles, numbered 1 to 4, and switch between them at the top of Settings. Every
+note remembers which one it uses, and a note you never set up uses style 1. A note can also have
+a style of its own: pick "This note", adjust it, and that style stays with that notebook only,
+so a planner and a lab logbook can each have their own date. "Copy to…" copies the style you are
+looking at over another one, in either direction, so a style you tuned for one note can become
+style 4 for all of them, or the other way round. A note is recognised by the ID the Supernote
+writes at the start of the file, so it keeps its style when you rename or move it; only those
+first few hundred bytes are read, and the styles are kept in a small file in the plugin's own
+folder, never in your notes. "Date button" and "Select after inserting" apply to every style.
+
 ## Dates as keywords
 
 Every inserted date also gets a keyword such as `2026-12-15` on its page. The keyword is not
