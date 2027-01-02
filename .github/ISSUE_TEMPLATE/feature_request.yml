@@ -1,0 +1,22 @@
+name: Suggest a feature
+description: Something you'd like Ink Date to do.
+title: "[Idea] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: Describe it in your own words. A photo or sketch helps a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: How would you use it?
+      description: Optional. Tell me a bit about your notes or your workflow.
+  - type: dropdown
+    id: device
+    attributes:
+      label: Your Supernote
+      options: ["Manta", "Nomad", "A5 X", "A6 X", "Other"]
